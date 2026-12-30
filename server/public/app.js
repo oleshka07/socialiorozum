@@ -103,6 +103,8 @@ async function scheduleApi(path, method, body){
   try{ return await send(body); }
   catch(e){ if(e.status===409&&e.body&&e.body.conflict&&confirm(e.message+'\n\nВсе одно поставити?')) return send(Object.assign({},body,{force:true})); throw e; }
 }
+// переписати текст поста через AI; новий текст ще ніхто не читав, тож сервер знімає пост із розкладу
+async function regenPost(id,init){ const r=await api('/posts/'+id+'/regenerate',init); if(r.unscheduled) setTimeout(()=>flash('🗓 Текст новий - пост знято з розкладу, заплануй знову'),2400); return r; }
 let _toastT; function flash(m){ const t=$('toast'); if(!t) return; t.textContent=m; t.classList.add('show'); clearTimeout(_toastT); _toastT=setTimeout(()=>t.classList.remove('show'),2300); }
 // глобальний індикатор довгої AI-дії: aiBusy('що робимо…') на старті, aiDone() у finally.
 // Лічильник дозволяє паралельні дії - банер зникає, коли завершилась остання.
@@ -1994,7 +1996,7 @@ async function postMagnet(id){ aiBusy('🧲 Складаю лід-магніти
     try{ await api('/lead-magnets/build',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({title:m.title,what:m.what,keyword:m.keyword})}); close(); flash('Магніт зібрано - 🧲-чернетка в Студії ✓'); try{await loadStudioPosts();}catch(_){} }
     catch(e){ flash('⚠ '+e.message); b.disabled=false; } finally{ aiDone(); } });
   ov.querySelectorAll('.pmCta').forEach(b=>b.onclick=async()=>{ const m=mags[+b.dataset.i]; b.disabled=true; aiBusy('📮 Вплітаю CTA магніта в пост…');
-    try{ await api('/posts/'+id+'/regenerate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({instruction:'Допиши наприкінці поста ОДИН органічний CTA: запропонуй безкоштовний матеріал «'+m.title+'» за кодове слово '+(m.keyword||'')+' у коментарях/дірект. Один заклик = одна дія. Решту поста не змінюй.'})}); close(); flash('CTA вплетено в пост ✓'); try{await loadStudioPosts();}catch(_){} }
+    try{ await regenPost(id,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({instruction:'Допиши наприкінці поста ОДИН органічний CTA: запропонуй безкоштовний матеріал «'+m.title+'» за кодове слово '+(m.keyword||'')+' у коментарях/дірект. Один заклик = одна дія. Решту поста не змінюй.'})}); close(); flash('CTA вплетено в пост ✓'); try{await loadStudioPosts();}catch(_){} }
     catch(e){ flash('⚠ '+e.message); b.disabled=false; } finally{ aiDone(); } });
 }
 async function directorCheck(id){ aiBusy('🎯 Директор перевіряє пост на відповідність цілі…');
@@ -2013,7 +2015,7 @@ async function directorCheck(id){ aiBusy('🎯 Директор перевіря
         await loadStudioPosts(); flash('Початок загострено під ціль ✓'); }
       else if(r.fix&&confirm('Правка Директора: '+r.fix+'\n\nЗастосувати (перепише пост)?')){
         aiBusy('⚡ Загострюю пост під ціль…'); busy=true;
-        await api('/posts/'+id+'/regenerate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({instruction:r.fix})});
+        await regenPost(id,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({instruction:r.fix})});
         await loadStudioPosts(); flash('Пост загострено під ціль ✓'); } }
     else alert(msg);
   }catch(e){ flash('⚠ '+e.message); } finally{ if(busy) aiDone(); } }
@@ -2040,7 +2042,7 @@ async function storytellingCheck(id){ aiBusy('📖 Оцінюю пост як і
   ov.addEventListener('click',e=>{ if(e.target===ov) close(); }); ov.querySelector('#stX').onclick=close;
   const apBtn=ov.querySelector('#stApply'); if(apBtn) apBtn.onclick=async()=>{ apBtn.disabled=true; close(); aiBusy('✍ Переписую пост із правками сторителлінгу…');
     const instruction='Застосуй ці правки сторителлінгу:\n'+fixes.map((f,i)=>(i+1)+'. '+f.technique+': '+f.suggest).join('\n');
-    try{ await api('/posts/'+id+'/regenerate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({instruction})}); await loadStudioPosts(); flash('Історію підсилено ✓'); }
+    try{ await regenPost(id,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({instruction})}); await loadStudioPosts(); flash('Історію підсилено ✓'); }
     catch(e){ flash('⚠ '+e.message); } finally{ aiDone(); } }; }
 async function loadChanStatus(){ try{ ChanStatus=await api('/channels/status'); }catch(e){ ChanStatus={}; } }
 // 👥 мережа з кількома акаунтами в бренді: яким акаунтом піде пост (обраний у пості або основний)
@@ -2414,7 +2416,7 @@ function openRegenModal(postId, cont){
     const instruction=ta.value.trim(); close();
     if(cont) cont.innerHTML='<span class="spin"></span> перегенерація…';
     aiBusy('↻ Переробляю пост'+(instruction?' за твоєю правкою':'')+'…');
-    try{ await api('/posts/'+postId+'/regenerate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(instruction?{instruction}:{})}); await loadStudioPosts(); flashSaved(); rememberVoiceRule(instruction); }
+    try{ await regenPost(postId,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(instruction?{instruction}:{})}); await loadStudioPosts(); flashSaved(); rememberVoiceRule(instruction); }
     catch(e){ flash('⚠ '+e.message); await loadStudioPosts(); }
     finally{ aiDone(); }
   };
@@ -3258,7 +3260,7 @@ async function openComposer(postId, opts){
   onMeta(); document.addEventListener('kg-meta',onMeta);
   // ----- дії: хештеги / фото / переписати -----
   ov.querySelector('#cmpHash').onclick=async(e)=>{ const b=e.target; b.disabled=true; setMsg('# добираю хештеги…'); aiBusy('# Добираю хештеги…'); try{ const r=await api('/posts/'+postId+'/hashtags',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:master})}); const tags=(r.hashtags||[]).join(' '); if(tags){ master=(master.trimEnd()+'\n\n'+tags); txt.value=master; renderPrev(); setMsg('готово ✓','var(--brand)'); } else setMsg('не знайшлося тегів'); }catch(err){ setMsg('⚠ '+err.message,'var(--danger)'); } finally{ b.disabled=false; aiDone(); } };
-  ov.querySelector('#cmpRewrite').onclick=async(e)=>{ const instruction=prompt('Що змінити? (порожньо = переписати іншими словами, голос збережеться)'); if(instruction===null) return; const b=e.target; b.disabled=true; setMsg('✍ переписую…'); aiBusy('✍ Переписую пост…'); try{ await api('/posts/'+postId,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({content:master})}); const r=await api('/posts/'+postId+'/regenerate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({instruction})}); master=r.content||master; txt.value=master; renderPrev(); setMsg('готово ✓','var(--brand)'); rememberVoiceRule(instruction); }catch(err){ setMsg('⚠ '+err.message,'var(--danger)'); } finally{ b.disabled=false; aiDone(); } };
+  ov.querySelector('#cmpRewrite').onclick=async(e)=>{ const instruction=prompt('Що змінити? (порожньо = переписати іншими словами, голос збережеться)'); if(instruction===null) return; const b=e.target; b.disabled=true; setMsg('✍ переписую…'); aiBusy('✍ Переписую пост…'); try{ await api('/posts/'+postId,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({content:master})}); const r=await api('/posts/'+postId+'/regenerate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({instruction})}); master=r.content||master; txt.value=master; renderPrev(); if(r.unscheduled) opts.slotId=null; setMsg(r.unscheduled?'готово ✓ Текст новий, тож пост знято з розкладу - заплануй знову':'готово ✓','var(--brand)'); rememberVoiceRule(instruction); }catch(err){ setMsg('⚠ '+err.message,'var(--danger)'); } finally{ b.disabled=false; aiDone(); } };
   ov.querySelector('#cmpHook').onclick=async(e)=>{ const b=e.target; b.disabled=true; setMsg('🪝 шукаю кульмінацію…'); aiBusy('🪝 Складаю 3 варіанти відкриття з кульмінації…');
     try{ const r=await api('/posts/'+postId+'/hooks',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:master})});
       const hooks=[...(r.hooks||[])]; if(r.soft) hooks.push(r.soft);
@@ -3889,8 +3891,8 @@ $('autopilotBtn').onclick=async()=>{
   }catch(e){ flash('Помилка: '+e.message); try{ await refresh(); }catch(_){} }
   finally{ btn.disabled=false; btn.textContent=old; }
 };
-$('aiDistribute').onclick=async()=>{ if(!confirm('Перерозподілити всі незапощені пости за розкладом зі Стратегії (а мережі, де є твоя статистика, - у їхню найкращу годину)? Раніше заплановані (але не опубліковані) слоти буде перекладено.')) return; const m=$('pubMsg'); m.style.color='var(--muted)'; m.textContent='розподіляю…'; aiBusy('🗓 Розподіляю пости по календарю за стратегією…'); try{ const r=await api('/schedule/auto',{method:'POST'}); m.style.color='var(--brand)'; const bu=Object.entries(r.bestTime||{});
-    m.textContent='розподілено: '+r.count+(bu.length?' · ⏰ '+bu.map(([n,ts])=>(AN_LABEL[n]||n)+' о '+ts.join(', ')).join('; ')+' - найкращий час з твоєї статистики':''); await loadPublish(); }catch(e){ m.style.color='var(--danger)'; m.textContent='⚠ '+e.message; }finally{ aiDone(); } };
+$('aiDistribute').onclick=async()=>{ if(!confirm('Перерозподілити всі незапощені пости за розкладом зі Стратегії (а мережі, де є твоя статистика, - у їхню найкращу годину)? Затверджені пости, що вже стоять у календарі, буде перекладено; незатверджені й частково опубліковані лишаться на своїх місцях.')) return; const m=$('pubMsg'); m.style.color='var(--muted)'; m.textContent='розподіляю…'; aiBusy('🗓 Розподіляю пости по календарю за стратегією…'); try{ const r=await api('/schedule/auto',{method:'POST'}); m.style.color='var(--brand)'; const bu=Object.entries(r.bestTime||{});
+    m.textContent='розподілено: '+r.count+(r.kept?' · лишились на місці: '+r.kept:'')+(bu.length?' · ⏰ '+bu.map(([n,ts])=>(AN_LABEL[n]||n)+' о '+ts.join(', ')).join('; ')+' - найкращий час з твоєї статистики':''); await loadPublish(); }catch(e){ m.style.color='var(--danger)'; m.textContent='⚠ '+e.message; }finally{ aiDone(); } };
 $('reloadPub').onclick=()=>loadPublish();
 $('newRun').onclick=()=>{
   if(busy) return;
@@ -5297,7 +5299,7 @@ async function loadAdminKeys(){
   }catch(e){ box.innerHTML='<div class="empty">⚠ '+esc(e.message)+'</div>'; }
 }
 $('accPwSave').onclick=async()=>{ const m=$('accPwMsg'); m.style.color='var(--muted)'; m.textContent='…'; try{ await api('/account/password',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({currentPassword:$('accCurPw').value,newPassword:$('accNewPw').value})}); $('accCurPw').value=''; $('accNewPw').value=''; m.style.color='var(--brand)'; m.textContent='пароль змінено ✓'; }catch(e){ m.style.color='var(--danger)'; m.textContent='⚠ '+e.message; } };
-$('accEmailSave').onclick=async()=>{ const m=$('accEmailMsg'); m.style.color='var(--muted)'; m.textContent='…'; try{ const r=await api('/account/email',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:$('accNewEmail').value,password:$('accEmailPw').value})}); $('accEmailPw').value=''; $('accNewEmail').value=''; m.style.color='var(--brand)'; m.textContent='email змінено ✓'; if($('userEmail'))$('userEmail').textContent=r.email; loadAccount(); }catch(e){ m.style.color='var(--danger)'; m.textContent='⚠ '+e.message; } };
+$('accEmailSave').onclick=async()=>{ const m=$('accEmailMsg'); m.style.color='var(--muted)'; m.textContent='…'; try{ await api('/account/email',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:$('accNewEmail').value,password:$('accEmailPw').value})}); $('accEmailPw').value=''; $('accNewEmail').value=''; m.style.color='var(--brand)'; m.textContent='Лист надіслано на нову адресу. Пошта зміниться, щойно відкриєш посилання з нього.'; }catch(e){ m.style.color='var(--danger)'; m.textContent='⚠ '+e.message; } };
 $('accExport').onclick=()=>{ window.location.href='/api/account/export'; };
 $('accDelete').onclick=async()=>{ const own=brandsGoingWithAccount(), cur=Wss.find(w=>w.id===WsActive);
   const inBrand=!!(cur&&WsHome&&cur.id!==WsHome&&cur.role==='owner');

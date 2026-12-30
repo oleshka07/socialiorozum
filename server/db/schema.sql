@@ -31,7 +31,7 @@ create table if not exists user_session (
 create table if not exists email_token (
   token       text primary key,
   user_id     uuid not null references app_user(id) on delete cascade,
-  kind        text not null,                 -- verify|reset
+  kind        text not null,                 -- verify|reset|email
   expires_at  timestamptz not null,
   used        boolean not null default false,
   created_at  timestamptz not null default now()
@@ -173,6 +173,7 @@ create table if not exists app_log (
 -- ідемпотентні міграції для Google-логіну (password_hash нульовий для google-юзерів)
 alter table app_user alter column password_hash drop not null;
 alter table app_user add column if not exists google_id text;
+alter table email_token add column if not exists new_email text;   -- kind='email': адреса, яку підтверджує лист
 
 create index if not exists idx_run_source on pipeline_run(source_id);
 create index if not exists idx_tgpub_post on telegram_publish(post_id);

@@ -15,7 +15,7 @@ import * as tg from "./telegram.js";
 import * as threads from "./threads.js";
 import { tgLink, fbLink, liLink } from "./permalink.js";
 import { verifyInitData } from "./tgauth.js";
-import { createBotDraft, publishNow, connectedNets, schedule as tgSchedule, aiRewrite as tgRewrite } from "./tgcompose.js";
+import { createBotDraft, publishNow, connectedNets, schedule as tgSchedule, aiRewrite as tgRewrite, zonedToUtc } from "./tgcompose.js";
 import * as linkedin from "./linkedin.js";
 import * as youtube from "./youtube.js";
 import * as tiktok from "./tiktok.js";
@@ -26,7 +26,8 @@ import * as meetgeek from "./meetgeek.js";
 const TRANSCRIBERS: Record<string, { listTranscripts: (k: string) => Promise<any[]>; getTranscript: (k: string, id: string) => Promise<{ title: string; text: string }> }> = { fireflies, grain, meetgeek };
 const transMod = (p?: string | null) => TRANSCRIBERS[p || "fireflies"] || fireflies;
 import * as auth from "./auth.js";
-import { sendVerifyEmail, sendResetEmail, sendDeletionScheduledEmail, sendEmailChangedNotice } from "./email.js";
+import { clientIp } from "./clientip.js";
+import { sendVerifyEmail, sendResetEmail, sendDeletionScheduledEmail, sendEmailChangedNotice, sendEmailChangeConfirm } from "./email.js";
 import { logEvent } from "./log.js";
 import { startAutopost } from "./autopost.js";
 import { startRssPoller, pullFeed } from "./rss-poller.js";
@@ -49,7 +50,7 @@ import { readdir, stat, statfs } from "node:fs/promises";
 import { startMeetingPull, testPull, pullOnce } from "./meetings-pull.js";
 import { startGdrivePoller, pullGdriveFolder } from "./gdrive-poller.js";
 import * as gdrive from "./gdrive.js";
-import { publishPostToChannels, alreadySentNetworks, startReelPublishJob, reelSentNetworks, closeSlotsIfDone, enabledNets, beginShutdown, publishesInFlight, unschedulePost, isPublishingNow, PUB_NETS } from "./publisher.js";
+import { publishPostToChannels, alreadySentNetworks, startReelPublishJob, reelSentNetworks, closeSlotsIfDone, enabledNets, beginShutdown, publishesInFlight, unschedulePost, afterAiRewrite, isPublishingNow, PUB_NETS } from "./publisher.js";
 import { ttCreator, canDirect, startTikTokWatch } from "./vidpub.js";
 import { startLifecycleWorker } from "./lifecycle.js";
 import { LIB_HIDDEN, libraryItems, libraryStats, archiveDays, setArchiveDays, archiveSweepWorkspace, setArchived, setTitle, diskSpace } from "./medialib.js";
@@ -61,7 +62,7 @@ import { BACKUPS_MAX_BYTES, DISK_FREE_MIN_BYTES } from "./alerts-plan.js";
 import { botBrands, setBotBrand, homeIfLost } from "./tgbrand.js";
 import { moveMtSession } from "./tgmontage.js";
 import { startMetrics, networkBenchmarks, collectWorkspace, analyticsFor, bestTimesFor, bestTimeAuto } from "./metrics.js";
-import { scheduleConflicts, describeConflicts } from "./schedule.js";
+import { slotNets, freeAt, scheduleConflicts, describeConflicts } from "./schedule.js";
 import { briefMismatch, brandTextOf } from "./textkind.js";
 import { startDiary } from "./diary.js";
 import { startThreadsAuto } from "./threads-auto.js";
@@ -97,7 +98,7 @@ import { renderLanding, robotsTxt, sitemapXml, llmsTxt, SITEMAP_PAGES, type Land
 import { initSeo, startIndexNow, indexNowKeyPath, indexNowKey, sitemapDates, seoView } from "./seo.js";
 import { routeCap, tgRouteCap, can, deniedText, normRole, ROLE_LABEL, ROLE_ICON, ROLE_HINT, ASSIGNABLE, maskEmail, type Role, type Cap } from "./roles.js";
 import { runAs, actorId, mayAutoApprove, type Actor } from "./actor.js";
-import { teamOf, addToTeam, resendInvite, cancelInvite, changeRole, leaveBrand, acceptInvitesByEmail, acceptInviteToken, inviteInfo, isInviteToken, notifyReviewResult, roleIn, authorEditBlock, submitForReview } from "./team.js";
+import { teamOf, addToTeam, resendInvite, cancelInvite, changeRole, leaveBrand, acceptInvitesByEmail, acceptInviteToken, inviteInfo, isInviteToken, notifyReviewResult, roleIn, authorEditBlock, submitForReview, approvedNotice } from "./team.js";
 
 // ============================================================================
 // ЗМІСТ ФАЙЛУ (186 роутів; шукай за банером «===== НАЗВА =====» або шляхом роуту)
@@ -191,12 +192,13 @@ app.addHook("onRequest", async (req: any, reply) => {
   if ((req.raw.url || "").split("?")[0] === p) return reply.type("text/plain; charset=utf-8").header("Cache-Control", "public, max-age=3600").send(indexNowKey());
 });
 
-// простий in-memory rate-limit (додаток одноінстансний)
-const rlHits = new Map<string, { n: number; t: number }>();
+// простий in-memory rate-limit (додаток одноінстансний). Адреса клієнта - clientip.ts, не req.ip
+const rlHits = new Map<string, { n: number; t: number; w: number }>();
+setInterval(() => { const now = Date.now(); for (const [k, h] of rlHits) if (now - h.t > h.w) rlHits.delete(k); }, 10 * 60000).unref();
 function rateLimited(key: string, max: number, windowMs = 60000): boolean {
   const now = Date.now();
   const h = rlHits.get(key);
-  if (!h || now - h.t > windowMs) { rlHits.set(key, { n: 1, t: now }); return false; }
+  if (!h || now - h.t > windowMs) { rlHits.set(key, { n: 1, t: now, w: windowMs }); return false; }
   h.n++;
   return h.n > max;
 }
@@ -245,7 +247,7 @@ document.getElementById('p').addEventListener('keydown',e=>{if(e.key==='Enter')g
     return reply.type("text/html").send(pinPage);
   });
   app.post("/beta-pin", async (req: any, reply) => {
-    if (rateLimited("betapin:" + req.ip, 10)) return reply.code(429).send({ error: "Забагато спроб - зачекай хвилину" });
+    if (rateLimited("betapin:" + clientIp(req), 10)) return reply.code(429).send({ error: "Забагато спроб - зачекай хвилину" });
     // порівняння за сталий час (хеші однакової довжини), щоб PIN не вгадувався по часу відповіді
     const got = createHash("sha256").update(String((req.body as any)?.pin ?? "").trim()).digest();
     if (!timingSafeEqual(got, createHash("sha256").update(env.beta.pin).digest())) return reply.code(401).send({ error: "невірний PIN" });
@@ -351,7 +353,7 @@ app.setErrorHandler((err: any, req: any, reply) => {
 
 // ===================== AUTH =====================
 app.post("/api/auth/register", async (req: any, reply) => {
-  if (rateLimited("reg:" + req.ip, 10)) return reply.code(429).send({ error: "Забагато спроб. Спробуйте за хвилину." });
+  if (rateLimited("reg:" + clientIp(req), 10)) return reply.code(429).send({ error: "Забагато спроб. Спробуйте за хвилину." });
   const email = String(req.body?.email ?? "").trim().toLowerCase();
   const password = String(req.body?.password ?? "");
   if (!emailOk(email)) return reply.code(400).send({ error: "Некоректний email" });
@@ -388,7 +390,7 @@ app.get("/api/auth/verify", async (req: any, reply) => {
 });
 
 app.post("/api/auth/login", async (req: any, reply) => {
-  if (rateLimited("login:" + req.ip, 20)) return reply.code(429).send({ error: "Забагато спроб. Спробуйте за хвилину." });
+  if (rateLimited("login:" + clientIp(req), 20)) return reply.code(429).send({ error: "Забагато спроб. Спробуйте за хвилину." });
   const email = String(req.body?.email ?? "").trim().toLowerCase();
   const password = String(req.body?.password ?? "");
   const u = await auth.userByEmail(email);
@@ -421,7 +423,7 @@ app.get("/api/auth/me", async (req: any, reply) => {
 });
 
 app.post("/api/auth/request-reset", async (req: any, reply) => {
-  if (rateLimited("reset:" + req.ip, 5)) return reply.code(429).send({ error: "Забагато спроб. Спробуйте за хвилину." });
+  if (rateLimited("reset:" + clientIp(req), 5)) return reply.code(429).send({ error: "Забагато спроб. Спробуйте за хвилину." });
   const email = String(req.body?.email ?? "").trim().toLowerCase();
   const u = await auth.userByEmail(email);
   if (u) {
@@ -440,6 +442,7 @@ app.post("/api/auth/reset", async (req: any, reply) => {
   const userId = await auth.consumeEmailToken(token, "reset");
   if (!userId) return reply.code(400).send({ error: "Посилання недійсне або застаріле" });
   await auth.setPassword(userId, password);
+  await auth.deleteUserSessions(userId);   // пароль скидають і тоді, коли в акаунті хтось чужий
   // Людина щойно довела, що володіє скринькою (лист скидання прийшов і токен спрацював) - це та сама
   // перевірка, що й лист підтвердження. Без цього рядка «загубив лист підтвердження → скинув пароль»
   // закінчувалось тим самим глухим кутом «Підтвердіть пошту» (відтворено в аудиті).
@@ -453,7 +456,7 @@ app.post("/api/auth/reset", async (req: any, reply) => {
 // щоб чужу скриньку не можна було завалити листами.
 app.post("/api/auth/resend", async (req: any, reply) => {
   const email = String(req.body?.email ?? "").trim().toLowerCase();
-  if (rateLimited("resend:" + req.ip, 5) || (email && rateLimited("resend:" + email, 3, 10 * 60000)))
+  if (rateLimited("resend:" + clientIp(req), 5) || (email && rateLimited("resend:" + email, 3, 10 * 60000)))
     return reply.code(429).send({ error: "Забагато спроб. Зачекай кілька хвилин і спробуй ще раз." });
   const u = emailOk(email) ? await auth.userByEmail(email) : null;
   if (u && !u.email_verified) {
@@ -482,6 +485,7 @@ app.post("/api/account/password", async (req: any, reply) => {
   const u = await one<{ password_hash: string | null }>(`select password_hash from app_user where id=$1`, [req.user.id]);
   if (u?.password_hash && !auth.verifyPassword(cur, u.password_hash)) return reply.code(403).send({ error: "Поточний пароль невірний" });
   await auth.setPassword(req.user.id, next);
+  await auth.deleteUserSessions(req.user.id, req.cookies?.[COOKIE]);   // решта пристроїв входить уже з новим
   await logEvent("info", "account", "пароль змінено", null, req.user.id);
   return { ok: true };
 });
@@ -494,11 +498,22 @@ app.post("/api/account/email", async (req: any, reply) => {
   if (newEmail === u?.email) return reply.code(400).send({ error: "Це той самий email" });
   if (u?.password_hash && !auth.verifyPassword(pw, u.password_hash)) return reply.code(403).send({ error: "Пароль невірний" });
   if (await auth.userByEmail(newEmail)) return reply.code(409).send({ error: "Такий email вже зайнятий" });
-  const old = u?.email;
-  await auth.setEmailAddr(req.user.id, newEmail);
-  try { if (old) await sendEmailChangedNotice(old, newEmail); await sendEmailChangedNotice(newEmail, newEmail); } catch { /* лист не критичний */ }
-  await logEvent("info", "account", `email змінено: ${old} -> ${newEmail}`, null, req.user.id);
-  return { ok: true, email: newEmail };
+  if (rateLimited("chmail:" + req.user.id, 5, 60 * 60000)) return reply.code(429).send({ error: "Забагато спроб. Спробуйте за годину." });
+  // адреса міняється лише після переходу за посиланням із листа на НЕЇ; доти діє стара
+  const token = await auth.createEmailChange(req.user.id, newEmail);
+  try { await sendEmailChangeConfirm(newEmail, `${env.appBaseUrl}/api/auth/email-confirm?token=${token}`); }
+  catch (e: any) {
+    await logEvent("error", "email", `лист зміни пошти НЕ надіслано: ${e.message}`, null, req.user.id);
+    return reply.code(502).send({ error: "Не вдалося надіслати лист на нову адресу. Перевір її й спробуй ще раз." });
+  }
+  return { ok: true, pending: true, email: u?.email };
+});
+app.get("/api/auth/email-confirm", async (req: any, reply) => {
+  const r = await auth.confirmEmailChange(String(req.query?.token ?? ""));
+  if (!r || r === "taken") return reply.redirect("/login?error=" + (r === "taken" ? "email_taken" : "verify"));
+  try { await sendEmailChangedNotice(r.oldEmail, r.newEmail); } catch { /* лист не критичний */ }
+  await logEvent("info", "account", `email змінено: ${r.oldEmail} -> ${r.newEmail}`, null, r.userId);
+  return reply.redirect((await auth.userBySession(req.cookies?.[COOKIE])) ? "/app#/settings" : "/login?email=changed");
 });
 
 app.get("/api/account/export", async (req: any, reply) => {
@@ -548,7 +563,7 @@ app.post("/api/account/reset", async (req: any, reply) => {
 
 // ---- 👥 запрошення в бренд: що за запрошення (сторінка входу/реєстрації показує його й підставляє пошту) ----
 app.get("/api/auth/invite/:token", async (req: any, reply) => {
-  if (rateLimited("invinfo:" + req.ip, 30)) return reply.code(429).send({ error: "Забагато запитів" });
+  if (rateLimited("invinfo:" + clientIp(req), 30)) return reply.code(429).send({ error: "Забагато запитів" });
   const i = await inviteInfo(req.params.token);
   if (!i) return reply.code(404).send({ error: "Запрошення не знайдено: посилання неповне або його вже замінили новим листом." });
   return { email: i.email, brand: i.brand, role: i.role, roleLabel: `${ROLE_ICON[i.role]} ${ROLE_LABEL[i.role]}`, roleHint: ROLE_HINT[i.role],
@@ -1616,8 +1631,8 @@ app.post("/api/posts/:postId/repeat", async (req: any, reply) => {
     const hours = Math.max(1, Math.min(168, Number(req.body?.hours) || 48));
     // дубль їде лише в Threads (там повтор іншій аудиторії - валідована практика; інші мережі дублікати не люблять)
     const np = await one<{ id: string }>(
-      `insert into post(run_id, stage, content, image_prompt, rubric, media_id, channels, repeat_of, created_by)
-       values($1,'final',$2,$3,$4,$5,$6::jsonb,$7,$8) returning id`,
+      `insert into post(run_id, stage, content, image_prompt, rubric, media_id, channels, repeat_of, created_by, review)
+       values($1,'final',$2,$3,$4,$5,$6::jsonb,$7,$8,'approved') returning id`,
       [post.run_id, fresh, post.image_prompt, post.rubric, post.media_id, JSON.stringify({ threads: { on: true } }), req.params.postId, actorId()]);
     const when = new Date(Date.now() + hours * 3600e3).toISOString();
     await q(`insert into schedule_slot(post_id, scheduled_at, status) values($1,$2,'planned')`, [np!.id, when]);
@@ -3335,7 +3350,8 @@ app.post("/api/posts/:postId/regenerate", async (req: any, reply) => {
   try {
     const fresh = await rewritePost(req.user.workspace_id, post.content, typeof req.body?.instruction === "string" ? req.body.instruction : undefined, post.origin);
     await q(`update post set content=$2, review=null where id=$1`, [req.params.postId, fresh]);
-    return { ok: true, content: fresh };
+    // новий текст ніхто ще не читав - у календарі він не лишається (те саме правило, що в /review)
+    return { ok: true, content: fresh, unscheduled: await afterAiRewrite(req.params.postId) };
   } catch (e: any) {
     await logEvent("error", "regenerate", e.message, null, req.user.id);
     return reply.code(500).send({ error: e.message });
@@ -3891,6 +3907,7 @@ app.post("/api/schedule", async (req: any, reply) => {
   if (clash) return reply.code(409).send(clash);
   // якщо у поста ВЖЕ є незапощений слот - переносимо його, а не додаємо другий (інакше подвійна публікація)
   const existing = await one<{ id: string }>(`select id from schedule_slot where post_id=$1 and status='planned' limit 1`, [postId]);
+  await approveScheduled(ws, postId, req.user.id);
   if (existing) {
     await q(`update schedule_slot set scheduled_at=$2, retry_at=null, attempts=0, updated_at=now() where id=$1`, [existing.id, req.body?.scheduledAt ?? null]);
     await q(`update plan_slot set status='scheduled' where post_id=$1 and status in ('drafted','approved')`, [postId]);
@@ -3901,6 +3918,13 @@ app.post("/api/schedule", async (req: any, reply) => {
   await q(`update plan_slot set status='scheduled' where post_id=$1 and status in ('drafted','approved')`, [postId]);
   return { ok: true, id: r!.id };
 });
+
+// Поставив у календар = затвердив (як у боті й конекторі): далі пост виходить сам, і автор його вже не змінює.
+async function approveScheduled(ws: string, postId: string, userId: string): Promise<void> {
+  const p = await one<{ review: string | null }>(`select review from post where id=$1`, [postId]);
+  await q(`update post set review='approved' where id=$1`, [postId]);
+  approvedNotice(ws, postId, p?.review, userId).catch(() => {});
+}
 
 // Запобіжник від дублів у календарі: той самий час (±5 хв) у ту саму мережу або той самий текст, уже
 // запланований чи опублікований. Не мовчазна заборона - 409 з поясненням, кабінет питає «все одно?».
@@ -3931,6 +3955,7 @@ app.put("/api/schedule/:id", async (req: any, reply) => {
     `update schedule_slot set scheduled_at=$2, status='planned', retry_at=null, attempts=0, updated_at=now() where id=$1 and status in ('planned','failed') returning id`,
     [req.params.id, req.body?.scheduledAt ?? null]);
   if (!r) return reply.code(409).send({ error: "Слот уже опубліковано - перенести не можна. Заплануй пост заново зі Студії." });
+  if (sp?.post_id) await approveScheduled(req.user.workspace_id, sp.post_id, req.user.id);
   return { ok: true };
 });
 
@@ -3941,30 +3966,10 @@ app.delete("/api/schedule/:id", async (req: any, reply) => {
 });
 
 // авто-розподіл затверджених постів за розкладом зі Стратегії (дні + час).
-// Чистить незапощені planned-слоти й розкладає заново - передбачуваний календар без дублів.
-// конвертація «стінного» часу в поясі tz -> UTC (для автопланування за поясом воркспейсу)
-function tzOffsetMs(date: Date, tz: string): number {
-  const p: any = new Intl.DateTimeFormat("en-US", { timeZone: tz, hour12: false, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" })
-    .formatToParts(date).reduce((a: any, x) => { a[x.type] = x.value; return a; }, {});
-  const asUTC = Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute, +p.second);
-  return asUTC - date.getTime();
-}
-function zonedToUTC(y: number, mo: number, d: number, h: number, mi: number, tz: string): Date {
-  const guess = Date.UTC(y, mo - 1, d, h, mi);
-  return new Date(guess - tzOffsetMs(new Date(guess), tz));
-}
-
+// Перекладає лише ті пости, які сам і розставляє; решта запланованого лишається на своїх місцях.
 app.post("/api/schedule/auto", async (req: any) => {
   const ws = req.user.workspace_id;
-  // 1) прибрати всі незапощені (planned) слоти воркспейсу - і старі plan-based, і post-based
-  await q(
-    `delete from schedule_slot where status='planned' and id in (
-       select ss.id from schedule_slot ss
-         left join plan_item pi on pi.id=ss.plan_item_id
-         join post p on p.id=coalesce(ss.post_id, pi.post_id)
-         join pipeline_run r on r.id=p.run_id join source s on s.id=r.source_id
-       where s.workspace_id=$1)`, [ws]);
-  // 2) затверджені фінальні пости, які ще не запощені й не в процесі
+  // 1) затверджені фінальні пости, які ще не запощені й не в процесі
   const approved = await q<{ id: string; channels: any; rubric: string | null }>(
     `select p.id, p.channels, p.rubric from post p join pipeline_run r on r.id=p.run_id join source s on s.id=r.source_id
      where s.workspace_id=$1 and p.stage='final' and p.review='approved'
@@ -3983,6 +3988,19 @@ app.post("/api/schedule/auto", async (req: any) => {
     const nets = enabledNets(u.channels);
     return nets.length > 0 && nets.some((k) => !sent.has(k));
   });
+  // 2) прибрати заплановані слоти ЛИШЕ цих постів - і старі plan-based, і post-based. Решта (частково
+  // опублікований пост, що чекає другої мережі; ще не затверджений, поставлений руками) стоїть, де стояла:
+  // раніше стирались усі, а поверталась тільки частина - пости мовчки зникали з календаря.
+  const planned = await q<{ id: string; post_id: string; scheduled_at: string | null; channels: any; pch: any }>(
+    `select ss.id, p.id as post_id, ss.scheduled_at, ss.channels, p.channels as pch from schedule_slot ss
+       left join plan_item pi on pi.id=ss.plan_item_id
+       join post p on p.id=coalesce(ss.post_id, pi.post_id)
+       join pipeline_run r on r.id=p.run_id join source s on s.id=r.source_id
+     where s.workspace_id=$1 and ss.status='planned'`, [ws]);
+  const unitIds = new Set(units.map((u) => u.id));
+  const moving = planned.filter((s) => unitIds.has(s.post_id)), keptSlots = planned.filter((s) => !unitIds.has(s.post_id));
+  if (moving.length) await q(`delete from schedule_slot where status='planned' and id = any($1)`, [moving.map((s) => s.id)]);
+  const kept = keptSlots.filter((s) => s.scheduled_at).map((s) => ({ at: new Date(s.scheduled_at!).getTime(), nets: slotNets(s.channels, s.pch) }));
   // типово Telegram для постів без обраних мереж (явно - щоб autopost мав куди публікувати, не тихо)
   if (units.length) await q(`update post set channels=$2 where id = any($1) and (channels is null or channels = '{}'::jsonb)`,
     [units.map((u) => u.id), JSON.stringify({ telegram: { on: true } })]);
@@ -4039,12 +4057,12 @@ app.post("/api/schedule/auto", async (req: any) => {
     const learned = new Map<string, string[]>();
     for (const n of nets) if (!custom.includes(n)) { const t = learnedTimes(u, n); if (t.length) learned.set(n, t); }
     const inherit = nets.filter((n) => !custom.includes(n) && !learned.has(n));
-    const futureOr10m = (d: Date) => (d.getTime() > Date.now() ? d : new Date(Date.now() + 10 * 60 * 1000));
+    const place = (d: Date, on: string[]) => freeAt(d.getTime() > Date.now() ? d : new Date(Date.now() + 10 * 60 * 1000), on, kept);
     const [bh, bm] = baseTime.split(":").map(Number);
     if (inherit.length || (!custom.length && !learned.size)) {
       // channels=null коли підмножина = всі мережі поста (легасі-поведінка, нічого не змінюється)
       const subset = custom.length || learned.size ? JSON.stringify(Object.fromEntries(inherit.map((n) => [n, { on: true }]))) : null;
-      const dd = futureOr10m(zonedToUTC(Y, Mo, D, bh, bm, tz));
+      const dd = place(zonedToUtc(Y, Mo, D, bh, bm, tz), inherit.length ? inherit : ["telegram"]);
       await q(`insert into schedule_slot(post_id, scheduled_at, status, channels) values($1,$2,'planned',$3)`, [u.id, dd.toISOString(), subset]);
       count++;
     }
@@ -4054,7 +4072,7 @@ app.post("/api/schedule/auto", async (req: any) => {
       btUsed.add(`${n}|${dayKey}|${t}`);
       (bestUsed[n] ||= []).includes(t) || bestUsed[n].push(t);
       const [h, m] = t.split(":").map(Number);
-      const dd = futureOr10m(zonedToUTC(Y, Mo, D, h, m, tz));
+      const dd = place(zonedToUtc(Y, Mo, D, h, m, tz), [n]);
       await q(`insert into schedule_slot(post_id, scheduled_at, status, channels) values($1,$2,'planned',$3)`,
         [u.id, dd.toISOString(), JSON.stringify({ [n]: { on: true } })]);
       count++;
@@ -4076,7 +4094,7 @@ app.post("/api/schedule/auto", async (req: any) => {
       const t = listT.length ? listT[(rhIdx[n] || 0) % listT.length] : baseTime;
       rhIdx[n] = (rhIdx[n] || 0) + 1;
       const [h, m] = t.split(":").map(Number);
-      const dd = futureOr10m(zonedToUTC(dTgt.getUTCFullYear(), dTgt.getUTCMonth() + 1, dTgt.getUTCDate(), h, m, tz));
+      const dd = place(zonedToUtc(dTgt.getUTCFullYear(), dTgt.getUTCMonth() + 1, dTgt.getUTCDate(), h, m, tz), [n]);
       await q(`insert into schedule_slot(post_id, scheduled_at, status, channels) values($1,$2,'planned',$3)`,
         [u.id, dd.toISOString(), JSON.stringify({ [n]: { on: true } })]);
       count++;
@@ -4118,7 +4136,15 @@ app.post("/api/schedule/auto", async (req: any) => {
     const pass = Math.floor(idx / dayDates.length); // 0 = перший пост дня, 1 = другий тощо
     await placePost(rest[idx], day.Y, day.Mo, day.D, dayTimes[pass % dayTimes.length]);
   }
-  return { ok: true, count, bestTime: bestUsed };
+  // пост, якому нового місця не знайшлось (рубрику жодна з його мереж не бере), повертається на старе
+  if (moving.length) {
+    const has = new Set((await q<{ post_id: string }>(`select distinct post_id from schedule_slot where status='planned' and post_id = any($1)`, [[...unitIds]])).map((r) => r.post_id));
+    for (const s of moving) if (!has.has(s.post_id)) {
+      await q(`insert into schedule_slot(post_id, scheduled_at, status, channels) values($1,$2,'planned',$3)`, [s.post_id, s.scheduled_at, s.channels ? JSON.stringify(s.channels) : null]);
+      kept.push({ at: 0, nets: [] });
+    }
+  }
+  return { ok: true, count, kept: kept.length, bestTime: bestUsed };
 });
 
 // ===================== ТРАНСКРИБАЦІЯ (Fireflies) =====================
@@ -4554,7 +4580,7 @@ async function mcpContext(req: any) {
 }
 const mcpPost = async (req: any, reply: any) => {
   mcpCors(reply);
-  if (rateLimited("mcp:" + req.ip, 240))
+  if (rateLimited("mcp:" + clientIp(req), 240))
     return reply.code(429).send({ jsonrpc: "2.0", id: null, error: { code: -32000, message: "Забагато запитів - зачекай хвилину" } });
   const ctx = await mcpContext(req);
   if (!ctx) {
@@ -4612,7 +4638,7 @@ const oauthFail = (reply: any, e: any) => {
 };
 app.post("/oauth/register", async (req: any, reply) => {
   mcpCors(reply);
-  if (rateLimited("oauthreg:" + req.ip, 30)) return reply.code(429).send({ error: "temporarily_unavailable", error_description: "too many registrations, retry in a minute" });
+  if (rateLimited("oauthreg:" + clientIp(req), 30)) return reply.code(429).send({ error: "temporarily_unavailable", error_description: "too many registrations, retry in a minute" });
   try { return reply.code(201).send(await registerClient(req.body)); } catch (e) { return oauthFail(reply, e); }
 });
 // токен-ендпойнт приймає форму (так велить OAuth) - парсер форми лише тут, решта сервісу її не розуміє
@@ -4621,7 +4647,7 @@ await app.register(async (sub) => {
     done(null, Object.fromEntries(new URLSearchParams(body as string))));
   sub.post("/oauth/token", async (req: any, reply) => {
     mcpCors(reply);
-    if (rateLimited("oauthtok:" + req.ip, 120)) return reply.code(429).send({ error: "temporarily_unavailable", error_description: "too many requests, retry in a minute" });
+    if (rateLimited("oauthtok:" + clientIp(req), 120)) return reply.code(429).send({ error: "temporarily_unavailable", error_description: "too many requests, retry in a minute" });
     try { return await tokenEndpoint(req.body, env.appBaseUrl); } catch (e) { return oauthFail(reply, e); }
   });
 });
@@ -4675,7 +4701,7 @@ app.post("/mcp/upload/:token", async (req: any, reply) => {
     asJson ? reply.code(code).send({ ok: r.saved.length > 0, ...r }) : reply.code(code).type("text/plain; charset=utf-8").send(uploadResultText(r));
   const fail = (code: number, error: string) => send(code, { saved: [], failed: [{ name: "", error }], left: null });
   // запит = один файл, тож папка на 200 фото плюс її повтор після обриву вміщаються з запасом
-  if (rateLimited("upl:" + req.ip, 600)) return fail(429, "забагато запитів - зачекай хвилину");
+  if (rateLimited("upl:" + clientIp(req), 600)) return fail(429, "забагато запитів - зачекай хвилину");
   const token = String(req.params.token || "");
   const st = await uploadLinkState(token);
   if (!st) return fail(404, UPLOAD_TEXT.invalid);
@@ -4726,7 +4752,7 @@ app.post("/mcp/upload/:token/chunk", async (req: any, reply) => {
   const asJson = /application\/json/i.test(String(req.headers.accept || ""));
   const out = (code: number, obj: Record<string, unknown>, text: string) =>
     asJson ? reply.code(code).send(obj) : reply.code(code).type("text/plain; charset=utf-8").send(text + "\n");
-  if (rateLimited("uplc:" + req.ip, 1200)) return out(429, { error: "забагато запитів - зачекай хвилину" }, "✗ забагато запитів - зачекай хвилину");
+  if (rateLimited("uplc:" + clientIp(req), 1200)) return out(429, { error: "забагато запитів - зачекай хвилину" }, "✗ забагато запитів - зачекай хвилину");
   const token = String(req.params.token || "");
   const st = await uploadLinkState(token);
   if (!st) return out(404, { error: UPLOAD_TEXT.invalid }, "✗ " + UPLOAD_TEXT.invalid);
@@ -5075,7 +5101,7 @@ app.post("/api/tg/post/:postId/rewrite", async (req: any, reply) => {
   const u = await tgGuard(req, reply); if (!u) return;
   const id = await tgOwnPost(u.ws, req.params.postId);
   if (!id) return reply.code(404).send({ error: "пост не знайдено" });
-  const job = await startAiJob(u.ws, async () => ({ text: await tgRewrite(u.ws, id, String(req.body?.instruction || "").slice(0, 400)) }));
+  const job = await startAiJob(u.ws, () => tgRewrite(u.ws, id, String(req.body?.instruction || "").slice(0, 400)));
   return { jobId: job };
 });
 
