@@ -61,7 +61,7 @@ const SELF = [
   "GET /api/account", "POST /api/account/password", "POST /api/account/email", "POST /api/account/delete",
   "GET /api/workspaces", "POST /api/workspaces", "POST /api/workspaces/switch", "POST /api/workspaces/delete",
   "POST /api/workspaces/leave", "GET /api/workspaces/team",
-  "GET /api/integrations/mcp", "POST /api/integrations/mcp/rotate", "POST /api/integrations/mcp/revoke",
+  "GET /api/integrations/mcp", "POST /api/integrations/mcp/rotate", "POST /api/integrations/mcp/revoke", "POST /api/integrations/mcp/apps/:id/revoke",
   "POST /api/guide/log", "POST /api/tasks/ack",
   // «Підключити наш бот» привʼязує ЛЮДИНУ до бота (сповіщення, Mini App); канал через бота перевіряє роль окремо
   "POST /api/integrations/telegram/connect-link",

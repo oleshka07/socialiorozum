@@ -84,6 +84,7 @@ import { normEg } from "./evergreen-plan.js";
 import { linkSettings, saveLinkSettings, bioOf, saveBio, renderBio, resolveShort, countClick, linkStats, shortFor, shortUrl } from "./links.js";
 import { isBot } from "./linkutil.js";
 import { evergreenView, saveEgSettings, addEvergreen, removeEvergreen, forceEvergreen, makeRepeat, evergreenRunFor, startEvergreen } from "./evergreen.js";
+import { OAuthError, protectedResourceMeta, authServerMeta, wwwAuthenticate, registerClient, checkAuthRequest, issueCode, tokenEndpoint, connectedApps, revokeApp, consentPage, errorPage, safeNext, redirectWith, resourceUrl } from "./oauthsrv.js";
 import { handleBody, wantsSse, sseEncode, resolveToken, mcpTokenFor, issueMcpToken, revokeMcpToken, mcpUrl, mcpLastUsed, TOOLS as MCP_TOOLS } from "./mcp.js";
 import { listWorkspaces, isMember, members as wsMembers, revokeAccess, setTitle as wsSetTitle, addMember, deleteBrand, workspaceTitle } from "./workspaces.js";
 import { postMediaList, mediaCounts, setPostMediaOrder, setPostVideo, appendPostMedia, removePostMedia, promoteIfCoverless, healCoverless, SlideError, MAX_SLIDES, altToOriginal } from "./slides.js";
@@ -235,6 +236,8 @@ document.getElementById('p').addEventListener('keydown',e=>{if(e.key==='Enter')g
     if (url === "/tgapp" || url.startsWith("/api/tg/")) return;
     // MCP: клієнт - сервер Claude, кукі й PIN там взяти ніде; доступ дає токен у самій адресі
     if (url === "/mcp" || url.startsWith("/mcp/")) return;
+    // 🔑 OAuth конектора: ці адреси питає сервер Muse/ChatGPT. Сторінка згоди (/oauth/authorize) - за PIN
+    if (url.startsWith("/.well-known/oauth-") || url === "/oauth/register" || url === "/oauth/token") return;
     // 🔗 короткі посилання й сторінка в біо - для аудиторії в мережах: у неї PIN нема
     if (url.startsWith("/s/") || url.startsWith("/@")) return;
     if (req.cookies?.[PIN_COOKIE] === pinToken) return;
@@ -253,6 +256,14 @@ document.getElementById('p').addEventListener('keydown',e=>{if(e.key==='Enter')g
 
 const COOKIE = "sid";
 const cookieOpts = { httpOnly: true, secure: true, sameSite: "lax" as const, path: "/", maxAge: 60 * 60 * 24 * 30 };
+// 🔑 людина прийшла підключити Muse чи інший сервіс, а входу нема: після входу (пароль, Google, лист
+// підтвердження) повертаємо її на сторінку згоди, а не в кабінет
+const NEXT_COOKIE = "login_next";
+function takeNext(req: any, reply: any): string {
+  const next = safeNext(req.cookies?.[NEXT_COOKIE]);
+  if (req.cookies?.[NEXT_COOKIE]) reply.clearCookie(NEXT_COOKIE, { path: "/" });
+  return next;
+}
 const emailOk = (e: string) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e);
 
 // ---- захист API: усе під /api/, крім /api/auth/*, потребує сесії + підтвердженої пошти ----
@@ -355,7 +366,7 @@ app.post("/api/auth/register", async (req: any, reply) => {
     await auth.markVerified(user.id);
     await acceptInvitesByEmail(user.id, email);
     reply.setCookie(COOKIE, await auth.createSession(user.id, inv.accepted.workspace_id), cookieOpts);
-    return { ok: true, loggedIn: true, brand: inv.accepted.title };
+    return { ok: true, loggedIn: true, next: takeNext(req, reply), brand: inv.accepted.title };
   }
   const token = await auth.createEmailToken(user.id, "verify");
   try { await sendVerifyEmail(email, `${env.appBaseUrl}/api/auth/verify?token=${token}`); }
@@ -373,7 +384,7 @@ app.get("/api/auth/verify", async (req: any, reply) => {
   const acc = em ? await acceptInvitesByEmail(userId, em).catch(() => []) : [];
   const sid = await auth.createSession(userId, acc.length ? acc[acc.length - 1].workspace_id : null);
   reply.setCookie(COOKIE, sid, cookieOpts);
-  return reply.redirect("/app");
+  return reply.redirect(takeNext(req, reply) || "/app");
 });
 
 app.post("/api/auth/login", async (req: any, reply) => {
@@ -393,7 +404,7 @@ app.post("/api/auth/login", async (req: any, reply) => {
   const inv = isInviteToken(req.body?.invite) ? await acceptInviteToken(req.body.invite, u.id, email) : null;
   const sid = await auth.createSession(u.id, inv?.ok ? inv.accepted.workspace_id : null);
   reply.setCookie(COOKIE, sid, cookieOpts);
-  return { ok: true, ...(inv?.ok ? { brand: inv.accepted.title } : inv ? { invite: inv.reason } : {}) };
+  return { ok: true, next: takeNext(req, reply), ...(inv?.ok ? { brand: inv.accepted.title } : inv ? { invite: inv.reason } : {}) };
 });
 
 app.post("/api/auth/logout", async (req: any, reply) => {
@@ -588,7 +599,7 @@ app.get("/api/auth/google/callback", async (req: any, reply) => {
     const acc = await acceptInvitesByEmail(user.id, String(info.email).toLowerCase()).catch(() => []);
     reply.setCookie(COOKIE, await auth.createSession(user.id, acc.length ? acc[acc.length - 1].workspace_id : null), cookieOpts);
     await logEvent("info", "auth", `Google-вхід: ${info.email}`, null, user.id);
-    return reply.redirect("/app");
+    return reply.redirect(takeNext(req, reply) || "/app");
   } catch (e: any) {
     await logEvent("error", "auth", "Google callback помилка: " + e.message);
     return reply.redirect("/login?error=google");
@@ -4547,8 +4558,9 @@ const mcpPost = async (req: any, reply: any) => {
     return reply.code(429).send({ jsonrpc: "2.0", id: null, error: { code: -32000, message: "Забагато запитів - зачекай хвилину" } });
   const ctx = await mcpContext(req);
   if (!ctx) {
-    reply.header("WWW-Authenticate", 'Bearer realm="holos"');
-    return reply.code(401).send({ jsonrpc: "2.0", id: null, error: { code: -32001, message: "Недійсна адреса MCP. Візьми свою в кабінеті: Інструменти → Підключення до Claude." } });
+    // на /mcp без адреси-токена заголовок веде клієнта (Muse, ChatGPT) на вхід через OAuth
+    reply.header("WWW-Authenticate", req.params?.token ? 'Bearer realm="holos"' : wwwAuthenticate(env.appBaseUrl, !!req.headers["authorization"]));
+    return reply.code(401).send({ jsonrpc: "2.0", id: null, error: { code: -32001, message: "Недійсна адреса MCP. Візьми свою в кабінеті: Інструменти → Підключення до AI-сервісів." } });
   }
   let out: any = null;
   try { out = await handleBody(ctx, (req as any).body); }
@@ -4583,6 +4595,63 @@ app.delete("/mcp/:token", mcpDelete);
 const mcpOptions = async (_req: any, reply: any) => { mcpCors(reply); return reply.code(204).send(); };
 app.options("/mcp", mcpOptions);
 app.options("/mcp/:token", mcpOptions);
+
+// ---- 🔑 OAuth для конектора: Muse (Meta), ChatGPT та інші сервіси (oauthsrv.ts) ----
+const wellKnown = (make: (base: string) => unknown) => async (_req: any, reply: any) => {
+  mcpCors(reply);
+  return make(env.appBaseUrl);
+};
+// клієнти питають і корінь, і адресу з шляхом ресурсу - обидві форми зі специфікації
+for (const p of ["", "/mcp"]) {
+  app.get("/.well-known/oauth-protected-resource" + p, wellKnown(protectedResourceMeta));
+  app.get("/.well-known/oauth-authorization-server" + p, wellKnown(authServerMeta));
+}
+const oauthFail = (reply: any, e: any) => {
+  if (!(e instanceof OAuthError)) throw e;
+  return reply.code(e.status).send({ error: e.code, error_description: e.message });
+};
+app.post("/oauth/register", async (req: any, reply) => {
+  mcpCors(reply);
+  if (rateLimited("oauthreg:" + req.ip, 30)) return reply.code(429).send({ error: "temporarily_unavailable", error_description: "too many registrations, retry in a minute" });
+  try { return reply.code(201).send(await registerClient(req.body)); } catch (e) { return oauthFail(reply, e); }
+});
+// токен-ендпойнт приймає форму (так велить OAuth) - парсер форми лише тут, решта сервісу її не розуміє
+await app.register(async (sub) => {
+  sub.addContentTypeParser("application/x-www-form-urlencoded", { parseAs: "string", bodyLimit: 16 * 1024 }, (_r, body, done) =>
+    done(null, Object.fromEntries(new URLSearchParams(body as string))));
+  sub.post("/oauth/token", async (req: any, reply) => {
+    mcpCors(reply);
+    if (rateLimited("oauthtok:" + req.ip, 120)) return reply.code(429).send({ error: "temporarily_unavailable", error_description: "too many requests, retry in a minute" });
+    try { return await tokenEndpoint(req.body, env.appBaseUrl); } catch (e) { return oauthFail(reply, e); }
+  });
+});
+app.get("/oauth/authorize", async (req: any, reply) => {
+  reply.header("Cache-Control", "no-store").header("Referrer-Policy", "no-referrer");
+  const r = await checkAuthRequest(req.query || {}, env.appBaseUrl);
+  if ("error" in r) return r.redirect ? reply.redirect(r.redirect) : reply.code(400).type("text/html").send(errorPage(r.error));
+  const user = await auth.userBySession(req.cookies?.[COOKIE]);
+  if (!user?.email_verified) {
+    const next = safeNext(req.raw.url);
+    if (!next) return reply.code(400).type("text/html").send(errorPage("Запит на підключення пошкоджений. Почни підключення ще раз."));
+    reply.setCookie(NEXT_COOKIE, next, { ...cookieOpts, maxAge: 1800 });
+    return reply.redirect("/login");
+  }
+  return reply.type("text/html").send(consentPage(r.ok, user.email));
+});
+// Рішення людини. Лише JSON з нашої сторінки: чужий сайт так запит із кукою не надішле (SameSite + Origin).
+app.post("/oauth/authorize", async (req: any, reply) => {
+  reply.header("Cache-Control", "no-store");
+  if (req.headers.origin && req.headers.origin !== new URL(env.appBaseUrl).origin) return reply.code(403).send({ error: "Чужа сторінка" });
+  const user = await auth.userBySession(req.cookies?.[COOKIE]);
+  if (!user?.email_verified) return reply.code(401).send({ error: "Вхід застарів - онови сторінку й увійди ще раз" });
+  const r = await checkAuthRequest(req.query || {}, env.appBaseUrl);
+  if ("error" in r) return reply.code(400).send({ error: r.error });
+  const iss = env.appBaseUrl.replace(/\/$/, ""), { redirectUri, state, client } = r.ok;
+  if (req.body?.allow !== true) return { redirect: redirectWith(redirectUri, { error: "access_denied", state, iss }) };
+  const code = await issueCode(r.ok, user.id, user.workspace_id);
+  await logEvent("info", "mcp", `дозволено доступ через OAuth: ${client.name} (${new URL(redirectUri).host})`, null, user.id);
+  return { redirect: redirectWith(redirectUri, { code, state, iss }) };
+});
 
 // ---- 📤 разове посилання на заливку фото (інструмент конектора media_upload_link) ----
 // Claude у Cowork чи Claude Code бачить папку з фото, але передати файл через модель не може - тож
@@ -4709,7 +4778,13 @@ app.get("/mcp/upload/:token/sh", async (req: any, reply) => {
 app.get("/api/integrations/mcp", async (req: any) => {
   const token = await mcpTokenFor(req.user.id);
   return { connected: !!token, url: token ? mcpUrl(token) : "", lastUsed: token ? await mcpLastUsed(req.user.id) : "",
-           tools: MCP_TOOLS.length, workspaces: (await listWorkspaces(req.user.id)).length };
+           tools: MCP_TOOLS.length, workspaces: (await listWorkspaces(req.user.id)).length,
+           oauthUrl: resourceUrl(env.appBaseUrl), apps: await connectedApps(req.user.id) };
+});
+app.post("/api/integrations/mcp/apps/:id/revoke", async (req: any, reply) => {
+  if (!(await revokeApp(req.user.id, req.params.id))) return reply.code(404).send({ error: "Підключення вже нема" });
+  await logEvent("info", "mcp", "OAuth-підключення відкликано", null, req.user.id);
+  return { ok: true };
 });
 app.post("/api/integrations/mcp/rotate", async (req: any) => {
   // перевипуск = стара адреса одразу мертва (токен зберігається один на воркспейс)

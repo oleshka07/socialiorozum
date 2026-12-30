@@ -4889,12 +4889,44 @@ async function loadMcp(){
   try{
     const c=await api('/integrations/mcp');
     inp.value=c.url||'';
+    $('mcpOauthUrl').value=c.oauthUrl||''; renderMcpApps(c.apps||[]);
     $('mcpCreate').textContent=c.connected?'🔄 Перевипустити адресу':'Створити адресу';
     $('mcpRevoke').style.display=c.connected?'':'none';
     const m=$('mcpMsg');
     if(m) m.textContent=!c.connected?'':(c.lastUsed?('Claude звертався: '+new Date(c.lastUsed).toLocaleString('uk-UA')+' · інструментів: '+c.tools):'Ще жодного звернення - підключи конектор у Claude (інструментів: '+c.tools+')');
   }catch(e){}
 }
+// Сервіси, яким людина дозволила вхід через OAuth: кожен відключається окремо
+function renderMcpApps(apps){
+  const box=$('mcpApps'); if(!box) return;
+  const day=t=>new Date(t).toLocaleString('uk-UA');
+  box.innerHTML=apps.map(a=>'<div style="display:flex;align-items:center;gap:10px;padding:8px 0;border-top:1px solid var(--line)"><div style="flex:1;min-width:0;overflow-wrap:anywhere"><b>'+esc(a.name)+'</b> <span style="font-size:12px;color:var(--muted)">'+esc(a.host)+'<br>'+(a.lastUsed?'звертався: '+day(a.lastUsed):'підключено: '+day(a.createdAt)+', ще не звертався')+'</span></div><button class="ghost" type="button" data-id="'+esc(a.id)+'">Відключити</button></div>').join('');
+  box.querySelectorAll('button').forEach((b,i)=>b.onclick=async()=>{
+    if(!confirm('Відключити '+apps[i].name+'? Доступ зникне одразу, кабінет лишиться як є.')) return;
+    try{ await api('/integrations/mcp/apps/'+b.dataset.id+'/revoke',{method:'POST'}); await loadMcp(); flash('Відключено'); }catch(e){ flash('⚠ '+e.message); }
+  });
+}
+// Muse не всюди має форму для адреси - найнадійніше попросити його в чаті, тому даємо готовий текст
+function openMuseHow(){
+  const url=$('mcpOauthUrl').value;
+  const ask='Create a Custom Connector named "Holos" for this remote MCP server. Transport: Streamable HTTP. URL: '+url+' . Authentication: OAuth with dynamic client registration and PKCE (no API key, no client secret). Use the built-in connector sign-in, then list the available tools.';
+  const ov=document.createElement('div'); ov.className='modal';
+  ov.innerHTML='<div class="modal-card" style="max-width:600px;padding:20px;max-height:86vh;overflow:auto">'
+    +'<div style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><b style="font-size:16px">🔌 Як підключити Holos до Muse</b><button class="icon" id="muX" style="margin-left:auto" aria-label="Закрити">✕</button></div>'
+    +'<ol style="font-size:13px;line-height:1.65;padding-left:18px;margin:12px 0">'
+    +'<li>Відкрий новий чат у Muse і встав текст нижче. Якщо в тебе є <b>Settings → Connectors → Add custom connector</b>, можна вставити лише адресу там.</li>'
+    +'<li>Muse покаже посилання для входу. Увійди в Holos і натисни <b>Дозволити</b>.</li>'
+    +'<li>Перевір: напиши «<i>покажи мої чернетки в Holos</i>».</li></ol>'
+    +'<div class="fld"><label class="fl" for="muAsk">Текст для Muse</label><textarea class="txt" id="muAsk" readonly rows="6" style="font-size:12px"></textarea></div>'
+    +'<button class="primary" type="button" id="muCopy" style="margin-top:8px">Копіювати текст</button>'
+    +'<div class="hint" style="margin-top:12px">Якщо Muse просить API-ключ, напиши йому, що Holos входить через OAuth. ChatGPT та інші сервіси: додай власний конектор (MCP) з тією самою адресою і входом OAuth.</div></div>';
+  document.body.appendChild(ov); const close=()=>ov.remove();
+  ov.querySelector('#muAsk').value=ask;
+  ov.querySelector('#muCopy').onclick=()=>{ navigator.clipboard.writeText(ask); flash('Текст скопійовано'); };
+  ov.addEventListener('click',e=>{ if(e.target===ov) close(); }); ov.querySelector('#muX').onclick=close;
+}
+if($('mcpOauthCopy')) $('mcpOauthCopy').onclick=()=>{ navigator.clipboard.writeText($('mcpOauthUrl').value); flash('Адресу скопійовано'); };
+if($('mcpMuseHow')) $('mcpMuseHow').onclick=openMuseHow;
 function openMcpHow(){
   const url=($('mcpUrl')&&$('mcpUrl').value)||'(спершу створи адресу)';
   const ov=document.createElement('div'); ov.className='modal';

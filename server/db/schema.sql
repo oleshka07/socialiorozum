@@ -1286,6 +1286,43 @@ create index if not exists idx_tg_chat_note_ws on tg_chat_note(workspace_id, msg
 alter table tg_relay add column if not exists client_ideas boolean not null default false;
 alter table tg_chat_note add column if not exists who text not null default 'own'; -- own | client
 
+-- 🔑 Вхід через OAuth для конектора (Muse від Meta, ChatGPT, Claude…; oauthsrv.ts). Клієнт реєструє себе
+-- сам (RFC 7591), людина дозволяє доступ, підключення (grant) належить людині - як і mcp_token.
+-- Коди й токени - лише sha256.
+create table if not exists oauth_client (
+  id            text primary key,
+  name          text not null,
+  redirect_uris jsonb not null,
+  created_at    timestamptz not null default now()
+);
+create table if not exists oauth_code (
+  code_hash    text primary key,
+  client_id    text not null references oauth_client(id) on delete cascade,
+  user_id      uuid not null references app_user(id) on delete cascade,
+  workspace_id uuid references workspace(id) on delete set null,
+  redirect_uri text not null,
+  challenge    text not null,
+  expires_at   timestamptz not null
+);
+create table if not exists oauth_grant (
+  id                  uuid primary key default gen_random_uuid(),
+  client_id           text not null references oauth_client(id) on delete cascade,
+  user_id             uuid not null references app_user(id) on delete cascade,
+  active_workspace_id uuid references workspace(id) on delete set null,
+  redirect_uri        text not null,
+  last_used_at        timestamptz,
+  created_at          timestamptz not null default now()
+);
+create index if not exists idx_oauth_grant_user on oauth_grant(user_id);
+create table if not exists oauth_token (
+  token_hash text primary key,
+  grant_id   uuid not null references oauth_grant(id) on delete cascade,
+  kind       text not null, -- access | refresh
+  expires_at timestamptz not null,
+  used_at    timestamptz    -- refresh: коли обміняли на новий
+);
+create index if not exists idx_oauth_token_grant on oauth_token(grant_id);
+
 -- 📤 Усі публікації поста одним списком: мережа, акаунт (id; '' - мережа з одним акаунтом), посилання, коли.
 -- Нова мережа додається сюди, а не в пʼятнадцять union по коду (так YouTube і TikTok уже були пропущені
 -- в «Сьогодні», банку, аналітиці й розкладі). TikTok, що ще обробляє відео, - теж «уже там»: повтор
