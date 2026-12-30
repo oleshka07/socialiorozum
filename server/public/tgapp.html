@@ -582,6 +582,7 @@ async function aiRewrite() {
   try {
     const r = await runJob('/post/' + cur.id + '/rewrite', { instruction }, (s) => { $('em').textContent = '🤖 Переписую… ' + s + 'с'; });
     cur.content = r.text; haptic('success'); drawEditor();
+    if (r.unscheduled) $('em').textContent = '🗓 Текст новий, тож пост знято з розкладу - перечитай і заплануй знову.';
   } catch (e) { $('em').textContent = '⚠️ ' + e.message; if ($('aRw')) $('aRw').disabled = false; }
 }
 

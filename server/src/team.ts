@@ -263,12 +263,14 @@ export async function notifyReviewResult(wsId: string, postId: string, byUserId:
  */
 export async function authorEditBlock(ws: string, postId: string, userId: string | null, deleting = false): Promise<string | null> {
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(postId))) return null;
-  const p = await one<{ review: string | null; created_by: string | null; sent: boolean }>(
-    `select p.review, p.created_by, exists(select 1 from post_published pp where pp.post_id=p.id) as sent
+  const p = await one<{ review: string | null; created_by: string | null; sent: boolean; planned: boolean }>(
+    `select p.review, p.created_by, exists(select 1 from post_published pp where pp.post_id=p.id) as sent,
+            exists(select 1 from schedule_slot ss where ss.post_id=p.id and ss.status in ('planned','posting')) as planned
        from post p join pipeline_run r on r.id=p.run_id join source s on s.id=r.source_id where p.id=$1 and s.workspace_id=$2`, [postId, ws]);
   if (!p) return null;
   if (p.sent) return "Цей пост уже опубліковано - змінювати його може редактор чи власник.";
   if (p.review === "approved") return "Пост уже затверджено - змінювати його може редактор чи власник. Якщо треба правка - попроси їх повернути пост на доопрацювання.";
+  if (p.planned) return "Пост уже стоїть у календарі - змінювати його може редактор чи власник. Якщо треба правка - попроси їх зняти його з розкладу.";
   if (deleting && (!userId || p.created_by !== userId)) return "Автор видаляє лише власні чернетки.";
   return null;
 }

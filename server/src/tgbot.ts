@@ -9,7 +9,7 @@ import * as tg from "./telegram.js";
 import { logEvent } from "./log.js";
 import { touchWorkspaceActive } from "./auth.js";
 import { generatePostsOnePass, buildLiteSkeleton, rewritePost, suggestDevelopment, reelsScript, sliceToReels, extractIdeasFromText, repeatVariant, generateThreadsTakes } from "./pipeline.js";
-import { publishPostToChannels, PUB_NETS, pubLabel } from "./publisher.js";
+import { publishPostToChannels, PUB_NETS, pubLabel, afterAiRewrite } from "./publisher.js";
 import { sendDigestNow } from "./digest.js";
 import { isDiaryPending, appendDiaryText, attachDiaryMedia, attachMediaToEntry, diaryPhotoTarget, transcribeVoice, skipDiaryToday, sendDiaryNow, weekDiaryText } from "./diary.js";
 import { cabinetPostLink } from "./permalink.js";
@@ -1072,7 +1072,10 @@ async function composeReply(ws: string, chatId: string, msg: any, st: { postId: 
   }
   if (st.await === "rewrite") {
     await tg.sendMessage(token, chatId, "🤖 Переписую…");
-    try { await cmp.aiRewrite(ws, st.postId!, text === "-" ? undefined : text); }
+    try {
+      const r = await cmp.aiRewrite(ws, st.postId!, text === "-" ? undefined : text);
+      if (r.unscheduled) await tg.sendMessage(token, chatId, "🗓 Текст новий, тож пост знято з розкладу - перечитай і заплануй знову.");
+    }
     catch (e: any) { await tg.sendMessage(token, chatId, "⚠️ " + String(e.message).slice(0, 200)); }
     await openCompose(ws, chatId, st.postId!, token);
     return true;
@@ -1447,8 +1450,9 @@ async function handleCallback(cbq: any, tokenOverride?: string): Promise<void> {
       const rewritten = await rewritePost(ws, post.content);
       await q(`update post set content=$2 where id=$1`, [postId, rewritten]);
       await cmp.masterChanged(ws, postId, rewritten);
+      const gone = await afterAiRewrite(postId);
       const mid = cbq.message?.message_id;
-      const text = `✅ Оновлена чернетка:\n\n${rewritten.slice(0, 3500)}`;
+      const text = `✅ Оновлена чернетка${gone ? " (знято з розкладу - заплануй знову)" : ""}:\n\n${rewritten.slice(0, 3500)}`;
       if (mid) await tg.editMessageText(token, chatId, mid, text, draftButtons(postId));
       else await tg.sendMessage(token, chatId, text, draftButtons(postId));
       return;

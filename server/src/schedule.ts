@@ -71,3 +71,17 @@ export async function schedulable(postId: string): Promise<string | null> {
   if (!String(p.content || "").trim() && p.format !== "story") return "пост порожній - спершу додай текст";
   return null;
 }
+
+/** Мережі слота: власна підмножина (ритм каналів) або всі ввімкнені мережі поста; нічого - Telegram. */
+export function slotNets(slotCh: any, postCh: any): string[] {
+  const on = (c: any) => Object.keys(c || {}).filter((k) => c[k] && c[k].on);
+  const own = on(slotCh);
+  const all = own.length ? own : on(postCh);
+  return all.length ? all : ["telegram"];
+}
+/** Найближчий вільний час: якщо в ту саму мережу ±5 хв уже щось стоїть - через 90 хв. */
+export function freeAt(d: Date, nets: string[], busy: { at: number; nets: string[] }[]): Date {
+  let t = d.getTime();
+  for (let i = 0; i < 50 && busy.some((b) => Math.abs(b.at - t) <= 5 * 60000 && b.nets.some((n) => nets.includes(n))); i++) t += 90 * 60000;
+  return new Date(t);
+}

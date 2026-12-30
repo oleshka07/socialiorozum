@@ -15,7 +15,7 @@ import { getSetting, setSetting } from "./settings.js";
 import { saveMedia } from "./media.js";
 import { postMediaList, setPostMediaOrder, setPostVideo, MAX_SLIDES } from "./slides.js";
 import { appendCroppedSlide } from "./images.js";
-import { publishPostToChannels, enabledNets, closeSlotsIfDone, alreadySentNetworks, sentAccountKeys, PUB_NETS, unschedulePost, type PubResult } from "./publisher.js";
+import { publishPostToChannels, enabledNets, closeSlotsIfDone, alreadySentNetworks, sentAccountKeys, PUB_NETS, unschedulePost, afterAiRewrite, type PubResult } from "./publisher.js";
 import { accountChoices, postAccounts, isAccNet, type AccNet, type AccountChoice } from "./accounts.js";
 import { rewritePost } from "./pipeline.js";
 import { ttOpts, ytOpts, ttLine, ytLine, VIDEO_NETS } from "./vidnets.js";
@@ -460,12 +460,12 @@ export async function appendPhoto(ws: string, postId: string, buffer: Buffer, mi
   await appendCroppedSlide(ws, postId, m.id);
 }
 
-export async function aiRewrite(ws: string, postId: string, instruction?: string): Promise<string> {
+export async function aiRewrite(ws: string, postId: string, instruction?: string): Promise<{ text: string; unscheduled: number }> {
   const p = await loadPost(ws, postId); if (!p) throw new Error("пост не знайдено");
   const fresh = await rewritePost(ws, p.content, instruction);
   await q(`update post set content=$2 where id=$1`, [postId, fresh]);
   await masterChanged(ws, postId, fresh);
-  return fresh;
+  return { text: fresh, unscheduled: await afterAiRewrite(postId) };
 }
 
 // Публікація: та сама точка, що й у кабінеті (composer/автопостер), тож дедуп «раз на мережу»,

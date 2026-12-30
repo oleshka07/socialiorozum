@@ -288,6 +288,12 @@ export async function pruneSlots(postId: string): Promise<number> {
   return dead.length;
 }
 
+/** AI переписав текст поста: попереднє затвердження стосувалось іншого тексту, тож воно знімається, а пост
+ *  виходить із календаря (автопостер затвердження не перевіряє). Вертає, скільки місць звільнено. */
+export async function afterAiRewrite(postId: string): Promise<number> {
+  await q(`update post set review=null where id=$1 and review='approved'`, [postId]);
+  return unschedulePost(postId);
+}
 export async function unschedulePost(postId: string): Promise<number> {
   const gone = await q<{ id: string }>(`delete from schedule_slot where post_id=$1 and status in ('planned','failed') returning id`, [postId]);
   await q(`update plan_slot ps set status = case when p.review='approved' then 'approved' else 'drafted' end

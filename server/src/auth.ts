@@ -65,6 +65,13 @@ export async function findOrCreateGoogleUser(email: string, googleId: string): P
   const existing = await one<User>(
     `select id, email, email_verified, workspace_id, workspace_id as home_workspace_id from app_user where email=$1`, [e]);
   if (existing) {
+    // Пошту ще ніхто не підтвердив - отже, і пароль міг поставити не її власник. Google щойно довів, чия
+    // скринька, тож усе, що було до цього (пароль, сесії, листи з посиланнями), перестає діяти.
+    if (!existing.email_verified) {
+      await q(`update app_user set password_hash=null where id=$1 and email_verified=false`, [existing.id]);
+      await deleteUserSessions(existing.id);
+      await q(`update email_token set used=true where user_id=$1 and used=false`, [existing.id]);
+    }
     // вхід через Google теж скасовує заплановане видалення
     await q(`update app_user set email_verified=true, google_id=coalesce(google_id,$2), deleted_at=null where id=$1`, [existing.id, googleId]);
     return { ...existing, email_verified: true };
@@ -118,6 +125,9 @@ export async function userBySession(token: string | undefined): Promise<User | n
   );
 }
 export const deleteSession = (token: string) => q(`delete from user_session where token=$1`, [token]);
+/** Вийти на всіх пристроях; keep - сесія, що лишається (та, з якої людина змінила пароль). */
+export const deleteUserSessions = (userId: string, keep?: string) =>
+  q(`delete from user_session where user_id=$1 and token <> $2`, [userId, keep || ""]);
 
 // ---- lifecycle акаунта ----
 // Оновлює last_active не частіше ніж раз/год (дешево) і скидає прапор «попереджено про неактивність».
@@ -140,7 +150,28 @@ export async function softDeleteAccount(userId: string): Promise<void> {
   await q(`delete from user_session where user_id=$1`, [userId]); // вилогінити з усіх пристроїв
 }
 export const restoreAccount = (userId: string) => q(`update app_user set deleted_at=null where id=$1`, [userId]);
-export const setEmailAddr = (userId: string, email: string) => q(`update app_user set email=$2 where id=$1`, [userId, email.toLowerCase()]);
+
+// ---- зміна пошти: нова адреса діє лише після листа НА НЕЇ (права адміністратора сервісу - за поштою) ----
+export async function createEmailChange(userId: string, newEmail: string): Promise<string> {
+  await q(`update email_token set used=true where user_id=$1 and kind='email' and used=false`, [userId]); // діє лише останній лист
+  const token = newToken();
+  await q(`insert into email_token(token, user_id, kind, new_email, expires_at) values($1,$2,'email',$3, now() + ($4 || ' hours')::interval)`,
+    [token, userId, newEmail.toLowerCase(), String(VERIFY_HOURS)]);
+  return token;
+}
+/** Підтвердження з листа. null - посилання недійсне; taken - адресу встигли зайняти. */
+export async function confirmEmailChange(token: string): Promise<{ userId: string; oldEmail: string; newEmail: string } | "taken" | null> {
+  const row = await one<{ user_id: string; new_email: string | null }>(
+    `update email_token set used=true where token=$1 and kind='email' and used=false and expires_at > now() returning user_id, new_email`, [token]);
+  if (!row?.new_email) return null;
+  const old = await one<{ email: string }>(`select email from app_user where id=$1 and deleted_at is null`, [row.user_id]);
+  if (!old) return null;
+  try { await q(`update app_user set email=$2, email_verified=true where id=$1`, [row.user_id, row.new_email]); }
+  catch (e: any) { if (e?.code === "23505") return "taken"; throw e; }
+  // посилання, що лежать у старій скриньці (скидання пароля), більше не діють
+  await q(`update email_token set used=true where user_id=$1 and used=false`, [row.user_id]);
+  return { userId: row.user_id, oldEmail: old.email, newEmail: row.new_email };
+}
 
 // ---- одноразові токени для пошти ----
 export async function createEmailToken(userId: string, kind: "verify" | "reset"): Promise<string> {

@@ -59,6 +59,11 @@ export function sendInactivityWarningEmail(to: string, loginLink: string, days: 
     wrap("Ваш контент скоро приберемо",
       `<p>Ви не заходили в ${BRAND} понад місяць. Щоб звільнити місце, ми приберемо ваші завантажені фото та прогони через <b>${days} днів</b>, якщо ви не повернетесь. Налаштування бренду й стратегія залишаться.</p>${button(loginLink, "Повернутись")}`));
 }
+export function sendEmailChangeConfirm(to: string, link: string) {
+  return send(to, `Підтвердіть нову пошту - ${BRAND}`,
+    wrap("Нова пошта акаунта",
+      `<p>Цю адресу вказали як нову пошту акаунта ${BRAND}. Натисніть, щоб підтвердити (посилання дійсне 24 години):</p>${button(link, "Підтвердити нову пошту")}<p>Якщо це були не ви - просто проігноруйте лист.</p>`));
+}
 export function sendEmailChangedNotice(to: string, newEmail: string) {
   return send(to, `Email акаунта змінено - ${BRAND}`,
     wrap("Email змінено",

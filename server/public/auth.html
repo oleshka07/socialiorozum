@@ -162,6 +162,8 @@ const CFG={
   if(mode==='reset'&&!token) show('err','Посилання недійсне (немає токена). Запросіть скидання ще раз.');
   if(params.get('verified')) show('ok','Пошту підтверджено! Тепер увійдіть.');
   if(params.get('error')==='verify') show('err','Посилання верифікації недійсне або застаріле.');
+  if(params.get('error')==='email_taken') show('err','Цю пошту вже використовує інший акаунт - адресу не змінено.');
+  if(params.get('email')==='changed') show('ok','Пошту змінено. Увійдіть з новою адресою.');
   if(params.get('error')==='google') show('err','Не вдалося увійти через Google. Спробуйте ще раз.');
   if(params.get('error')==='google_off') show('err','Google-вхід ще не налаштований. Зайдіть поштою.');
   if(params.get('error')==='invite') show('err','Запрошення не знайдено: посилання неповне або його вже замінили новим листом. Попроси надіслати запрошення ще раз.');
