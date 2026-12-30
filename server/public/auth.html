@@ -192,11 +192,12 @@ $('form').onsubmit=async(e)=>{
     const email=$('email').value.trim(), password=$('password').value;
     if(mode==='login'){
       try{ const r=await api('/auth/login',invite?{email,password,invite}:{email,password});
+        if(r.next){ location.href=r.next; return; }
         location.href=r.brand?'/app?joined=1':(r.invite?'/app?invite='+encodeURIComponent(r.invite):'/app'); return; }
       catch(err){ show('err', err.message); if(/підтверд/i.test(err.message)) offerResend(email); return; }
     }
     if(mode==='register'){ const r=await api('/auth/register',invite?{email,password,invite}:{email,password});
-      if(r.loggedIn){ location.href='/app?joined=1'; return; }
+      if(r.loggedIn){ location.href=r.next||'/app?joined=1'; return; }
       show('ok', (r.message||'Перевірте пошту.')+' Не бачиш листа - перевір «Спам».'); offerResend(email); $('password').value=''; }
     if(mode==='forgot'){ const r=await api('/auth/request-reset',{email}); show('ok', r.message||'Перевірте пошту.'); }
     if(mode==='reset'){ await api('/auth/reset',{token,password}); show('ok','Пароль змінено! Перенаправляю на вхід…'); setTimeout(()=>location.href='/login',1500); }

@@ -109,6 +109,7 @@ export function robotsTxt(baseUrl: string, closed: boolean): string {
     "Disallow: /api/",
     "Disallow: /tgapp",
     "Disallow: /mcp/",
+    "Disallow: /oauth/",
     "Disallow: /media/",
     "Disallow: /thumb/",
     "",

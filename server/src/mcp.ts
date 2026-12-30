@@ -18,11 +18,13 @@
 // Code, який уміє заголовки. Токен рівносильний паролю від кабінету, тому: показуємо лише
 // власнику, перевипуск одним кліком (стара адреса одразу мертва), а ФОРМАТ перевіряємо ДО запиту
 // в БД - інакше порожнє чи сміттєве значення зматчилось би з іншим ключем settings_block
-// (ця пастка вже траплялась на токені діалогів).
+// (ця пастка вже траплялась на токені діалогів). Muse від Meta та інші сервіси, що вимагають вхід через
+// OAuth, підключаються до /mcp без токена в адресі - див. oauthsrv.ts.
 import { actorId, runAs } from "./actor.js";
 import { can, toolCap, deniedText, normRole, ROLE_LABEL, ROLE_ICON, ROLE_HINT } from "./roles.js";
 import { roleIn, authorEditBlock, submitForReview, approvedNotice } from "./team.js";
 import { touchActive } from "./auth.js";
+import { grantByAccess, isAccessToken } from "./oauthsrv.js";
 import { randomBytes } from "node:crypto";
 import { q, one } from "./db.js";
 import { env } from "./env.js";
@@ -157,7 +159,7 @@ export function parseIsoAt(raw: string, tz: string): Date | null {
 // Токен належить ЛЮДИНІ (таблиця mcp_token), а не кабінету: один конектор у Claude дає доступ до
 // всіх брендів, у які людину пустили. Активний кабінет зберігається поруч із токеном - так само,
 // як активний кабінет сесії живе в сесії.
-export type McpCtx = { token: string; userId: string; wsId: string; wsTitle: string; wsCount: number };
+export type McpCtx = { token: string; grantId?: string; userId: string; wsId: string; wsTitle: string; wsCount: number };
 
 export async function mcpTokenFor(userId: string): Promise<string> {
   const r = await one<{ token: string }>(`select token from mcp_token where user_id=$1 order by created_at desc limit 1`, [userId]);
@@ -182,19 +184,21 @@ export const mcpLastUsed = async (userId: string): Promise<string> =>
 // Один запит на HTTP-виклик: хто це, у якому кабінеті зараз і скільки їх узагалі.
 // Членство перевіряється тим самим join - відкликаний доступ повертає людину в домашній кабінет.
 export async function resolveToken(token: unknown): Promise<McpCtx | null> {
-  if (!isMcpToken(token)) return null;   // гард ДО запиту в БД
+  // гард формату ДО запиту в БД; токен OAuth (Muse та інші, oauthsrv.ts) веде до свого підключення
+  const grant = isAccessToken(token) ? await grantByAccess(String(token)) : null;
+  if (!grant && !isMcpToken(token)) return null;
   const r = await one<{ user_id: string; ws_id: string; ws_title: string; ws_count: number }>(
     `select t.user_id,
             coalesce(m.workspace_id, u.workspace_id) as ws_id,
             coalesce(nullif(btrim(w.title),''), replace(w.name,'user:','')) as ws_title,
             (select count(*) from workspace_member where user_id = t.user_id)::int as ws_count
-       from mcp_token t
+       from ${grant ? "oauth_grant" : "mcp_token"} t
        join app_user u on u.id = t.user_id
        left join workspace_member m on m.workspace_id = t.active_workspace_id and m.user_id = t.user_id
        left join workspace w on w.id = coalesce(m.workspace_id, u.workspace_id)
-      where t.token = $1 and u.deleted_at is null`, [token]);
+      where ${grant ? "t.id" : "t.token"} = $1 and u.deleted_at is null`, [grant ? grant.id : token]);
   if (!r) return null;
-  return { token: String(token), userId: r.user_id, wsId: r.ws_id, wsTitle: r.ws_title || "кабінет", wsCount: r.ws_count || 1 };
+  return { token: String(token), grantId: grant?.id, userId: r.user_id, wsId: r.ws_id, wsTitle: r.ws_title || "кабінет", wsCount: r.ws_count || 1 };
 }
 
 // Кабінет, названий у аргументі: приймаємо id, його початок або частину назви - модель пише як
@@ -214,11 +218,12 @@ async function resolveWsArg(userId: string, raw: unknown): Promise<{ id: string;
 // «Остання активність конектора» - щоб у кабінеті було видно, що підключення живе. Пишемо не
 // частіше разу на 5 хв: інакше кожен tools/call давав би зайвий UPDATE.
 const usedAt = new Map<string, number>();
-function touchUsed(token: string, userId: string): void {
+function touchUsed({ token: tok, grantId, userId }: McpCtx): void {
+  const token = grantId || tok;
   const now = Date.now();
   if (now - (usedAt.get(token) || 0) < 5 * 60_000) return;
   usedAt.set(token, now);
-  q(`update mcp_token set last_used_at=now() where token=$1`, [token]).catch(() => {});
+  q(grantId ? `update oauth_grant set last_used_at=now() where id=$1` : `update mcp_token set last_used_at=now() where token=$1`, [token]).catch(() => {});
   // робота через Claude - теж активність: інакше нічний прибиральник вважав би людину, яка місяць
   // працює лише з конектора, неактивною і через 44 дні стер би її контент
   touchActive(userId).catch(() => {});
@@ -1001,7 +1006,8 @@ export const TOOLS: ToolDef[] = [
     required: ["workspace"],
     run: async (_ws, a, ctx) => {
       const w = await resolveWsArg(ctx.userId, a.workspace);
-      await q(`update mcp_token set active_workspace_id=$2 where token=$1`, [ctx.token, w.id]);
+      if (ctx.grantId) await q(`update oauth_grant set active_workspace_id=$2 where id=$1`, [ctx.grantId, w.id]);
+      else await q(`update mcp_token set active_workspace_id=$2 where token=$1`, [ctx.token, w.id]);
       return `Активний кабінет: ${w.title}. Наступні виклики підуть саме в нього.`;
     },
   },
@@ -2768,7 +2774,7 @@ export async function handleRpc(ctx: McpCtx, msg: any): Promise<any | null> {
       return rpcResult(id, { tools: toolSpecs() });
     case "tools/call": {
       const name = String(msg.params?.name || "");
-      touchUsed(ctx.token, ctx.userId);
+      touchUsed(ctx);
       return rpcResult(id, await callTool(ctx, name, msg.params?.arguments || {}));
     }
     // Ресурсів і промтів ми не оголошуємо, але деякі клієнти все одно їх питають - порожній
